@@ -1,7 +1,7 @@
 ---
 name: checkmarx-one-multi-tool
 metadata:
-  version: 3.58.1
+  version: 3.59.0
 description: >-
   Manage Checkmarx One (CxOne) tenants end to end — built for Solution Engineers
   creating and maintaining realistic demo and POV environments. Use this skill
@@ -159,7 +159,7 @@ real AI credits — treat the cost as part of the blast radius you list), and an
 `scan loc`, `scan stats`, `scan workflow`, `scan log` (it writes local files, to
 the user's own directory), `iam list-api-keys`, `export`,
 `identities list`, `identities test`, `triage-real prepare`, `ai-assist find` /
-`triage-status` / `remediation-details` / `credits`,
+`check` / `triage-status` / `remediation-details` / `credits`,
 `env show`, `env derive`, and `--help`. (`export` reads the whole tenant but
 writes nothing to it; if `--out` is used, write to the USER'S directory, never
 the skill folder.)
@@ -373,7 +373,7 @@ docs and the real command list agree before publishing.
 | Reports | `reports.py` | `report` | `generate --project P --format pdf|json|csv [--scan-id ID] [--scanners a,b] [--output PATH]` (defaults to the latest completed scan, all scanners); `sbom --project P --format CycloneDxJson|CycloneDxXml|SpdxJson [--scan-id ID] [--output PATH]`. Both poll an async job, then download. Write output to the user's own directory, never the skill folder |
 | Audit trail | `audit.py` | `audit` | `list` — search/export tenant activity (who did what, when) via `GET /api/audit-events`, filter by `--type`/`--resource`/`--user`/`--search`/date range, `--human-readable` UUID resolution, `--csv` export. Read-only; platform event coverage is still growing engine by engine, and only goes back to 2026-03-29 — an empty result isn't proof nothing happened. `--type`/`--resource` are FREE TEXT, not enums (the valid set is whatever the tenant's stream contains), so a zero-row result now says whether the range was empty or your filter value simply doesn't exist, listing the values that do and suggesting near-misses — read that hint before reporting "nothing happened". **History only, not current state** — see caution below and `references/cxone-api.md` |
 | Triage (real review) | `triage_real.py` + `ops/source_fetch.py` | `triage-real` | `prepare` (findings + the exact scanned source) → the assistant reviews → `apply` (validated write). Free, genuine, never "Not Exploitable", no source = no verdict |
-| Checkmarx Assist (AI) | `ai_assist.py` + `ops/findings.py` | `ai-assist` | AI **Triage Assist** and **Remediation Assist**: `find` (resolve findings → scan/result/group ids), `triage`, `triage-status`, `remediate`, `remediation-details`, `discard`, `credits` (balance + per-action cost). SAST+SCA only; **consumes AI credits** |
+| Checkmarx Assist (AI) | `ai_assist.py` + `ops/findings.py` | `ai-assist` | AI **Triage Assist** and **Remediation Assist**: `find` (resolve findings → scan/result/group ids), `check` (free pre-check, no job or credits), `triage`, `triage-status`, `remediate`, `remediation-details`, `discard`, `credits` (balance + per-action cost). Uses the **v2** endpoints (multi-scan selection, bulk triage status, remediation job progress) with a v1 fallback; `triage --force` stays on v1. SAST+SCA only; **consumes AI credits** |
 | Triage (simulated) | `ops/triage/` + `ops/realism.py` | `triage-simulate` | realistic triage across SAST/IaC/SCA/Secrets/Containers: coverage + outcome model, top-down, per-project variation, analyst comments, exceptions; intensity-scaled (light/some/moderate/thorough/heavy — heavy adds a per-pass human-volume cap) |
 | Provisioning | `provision.py` | `provision` | apply a full tenant blueprint in dependency order |
 | Blueprint export | `export_blueprint.py` | `export` | capture a live tenant to blueprint YAML (read-only inverse of provision; `--only-mine`, `--out`) |
@@ -755,6 +755,15 @@ UNRESOLVED whether one "transaction" is one finding or one request, which is why
 the estimate is a range; after a live run the tool re-reads the balance and
 reports what was actually spent, which settles it. If the estimate exceeds the
 balance the tool warns — the service returns 402 once credits run out.
+
+**Pre-check (v3.59.0).** Before submitting, `triage` and `remediate` call the free
+`/v2/.../check` endpoint on the first finding (`--check-all` for every one,
+`--no-check` to skip; `ai-assist check` runs it alone). Only an explicit `DENY`
+stops the run, before any credits are spent. It is **rollout-gated**: on a tenant
+without the flag it returns 403 and the tool logs "pre-check unavailable" and
+carries on. **Duplicates** under v2 come back as "N finding(s) adopted", with no
+spend; v2 has no `force`, so `triage --force` uses the deprecated v1 endpoint.
+Details and the live test: `references/ai-assist-v2-migration.md`.
 
 **Two failure codes to relay verbatim rather than debug:** `402` = the tenant is
 out of AI consumption credits; `403` = Checkmarx Assist isn't enabled for the

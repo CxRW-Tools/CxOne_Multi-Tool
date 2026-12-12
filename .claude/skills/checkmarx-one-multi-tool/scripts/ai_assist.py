@@ -3,16 +3,24 @@ Checkmarx Assist — AI Triage Assist and AI Remediation Assist (AST plane).
 
 Two agentic services, each on its own gateway prefix:
 
-    POST   /api/ai-triage/triage                              initiate triage
+    POST   /api/ai-triage/v2/triage/check                     free pre-check (rollout-gated)
+    POST   /api/ai-triage/v2/triage                           initiate triage (v2, multi-scan)
+    POST   /api/ai-triage/triage                              initiate triage (v1, deprecated;
+                                                              --force and 404/405 fallback)
+    POST   /api/ai-triage/triage/{project_id}/status          bulk group lifecycle
     GET    /api/ai-triage/v2/triage/{project_id}/{group_id}   read result (V2)
     GET    /api/ai-triage/triage/{project_id}/{group_id}      read result (V1)
     POST   /api/ai-triage/triage/{project_id}/{group_id}/discard
-    POST   /api/remediation/remediate                         initiate remediation
+    POST   /api/remediation/v2/remediate/check                free pre-check (rollout-gated)
+    POST   /api/remediation/v2/remediate                      initiate remediation (v2)
+    POST   /api/remediation/remediate                         initiate remediation (v1 fallback)
+    GET    /api/remediation/remediation-jobs/{job_id}         job progress
     GET    /api/remediation/remediation-details/{scan_id}/{result_id}
     GET    /api/remediation/remediation-details/{scan_id}?result_ids=...
 
 Both are asynchronous: the POST returns 202 and the GET is polled until the
-analysis lands (``--wait`` does the polling for you).
+analysis lands (``--wait`` does the polling for you). v2 migration and its live
+test: references/ai-assist-v2-migration.md.
 
 Selection is the hard part, not the HTTP. Both POSTs are keyed by scan id +
 result id, and triage reads back by project id + group id — none of which are
@@ -125,6 +133,49 @@ def _numeric_fields(info: dict) -> dict:
     return out
 
 
+def selection_from(refs: list[FindingRef]) -> list[dict]:
+    """The v2 ``selection`` list: one entry per (scan, engine), result ids deduped.
+
+    v1 took one scan per request (``scanID`` + ``buckets``); v2 takes many scans
+    under one project. Live-verified 2026-12-12 on both v2 POSTs.
+    """
+    by_key: dict[tuple[str, str], list[str]] = {}
+    for ref in refs:
+        ids = by_key.setdefault((ref.scan_id, ref.engine), [])
+        if ref.result_id not in ids:
+            ids.append(ref.result_id)
+    return [{"scanID": scan, "scannerType": eng, "resultIDs": ids}
+            for (scan, eng), ids in sorted(by_key.items())]
+
+
+def _status_of(exc: requests.exceptions.HTTPError) -> int | None:
+    return exc.response.status_code if exc.response is not None else None
+
+
+def _detail_of(exc: requests.exceptions.HTTPError) -> str:
+    resp = exc.response
+    if resp is None:
+        return ""
+    try:
+        body = resp.json()
+        return str(body.get("detail") or body.get("message") or body) if isinstance(body, dict) else str(body)
+    except ValueError:
+        return (resp.text or "")[:200]
+
+
+# v2 POST -> v1 POST, used when a tenant does not serve v2 yet (404/405).
+_V2_FALLBACK = {404, 405}
+
+# Endpoints as module constants so validate_spec.py resolves every call site
+# (it reads `self.api.post(_NAME, ...)`, not paths passed through a helper).
+_TRIAGE_V2 = "ai-triage/v2/triage"
+_TRIAGE_V1 = "ai-triage/triage"
+_TRIAGE_CHECK = "ai-triage/v2/triage/check"
+_REMEDIATE_V2 = "remediation/v2/remediate"
+_REMEDIATE_V1 = "remediation/remediate"
+_REMEDIATE_CHECK = "remediation/v2/remediate/check"
+
+
 class AiAssistManager:
     def __init__(self, api: ApiClient):
         self.api = api
@@ -168,6 +219,72 @@ class AiAssistManager:
                            "Raise --limit to include more.", len(refs), cap, cap)
             refs = refs[:cap]
         return refs
+
+    # -------------------------------------------------------------- pre-check
+    def _check_one(self, kind: str, ref: FindingRef) -> tuple[str, list[str]]:
+        """One free pre-flight probe. Returns (decision, reasons).
+
+        decision is ALLOW / DENY / UNAVAILABLE from the service, or
+        UNAVAILABLE when the probe itself could not answer (403 rollout flag,
+        503, 4xx). Best-effort by design: only an explicit DENY blocks.
+        """
+        body = {"projectID": ref.project_id, "selection": selection_from([ref])}
+        try:
+            if kind == "remediation":
+                resp = self.api.post(_REMEDIATE_CHECK, body, extra_headers=AI_HEADERS) or {}
+            else:
+                resp = self.api.post(_TRIAGE_CHECK, body, extra_headers=AI_HEADERS) or {}
+        except requests.exceptions.HTTPError as exc:
+            return "UNAVAILABLE", [f"HTTP {_status_of(exc)}: {_detail_of(exc)}"]
+        except requests.exceptions.RequestException as exc:
+            return "UNAVAILABLE", [str(exc)]
+        decision = str(resp.get("decision") or "UNAVAILABLE").upper()
+        return decision, [str(r) for r in (resp.get("reasonCodes") or [])]
+
+    def _precheck(self, kind: str, refs: list[FindingRef], args) -> bool:
+        """Run the pre-check before spending credits. False means stop.
+
+        Checks the first finding (the endpoint accepts exactly one result), or
+        every finding with --check-all. Runs in dry-run too: it is read-only and
+        never reserves credits. Live 2026-12-12 it was rollout-gated (403) on
+        the shared tenant, which is why it never blocks unless it says DENY.
+        """
+        if getattr(args, "no_check", False):
+            return True
+        targets = refs if getattr(args, "check_all", False) else refs[:1]
+        denied = []
+        for ref in targets:
+            decision, reasons = self._check_one(kind, ref)
+            if decision == "DENY":
+                denied.append((ref, reasons))
+                logger.error("Pre-check DENIED %s for %s: %s", kind, ref.label,
+                             ", ".join(reasons) or "(no reason codes)")
+            elif decision == "ALLOW":
+                logger.info("Pre-check: %s allowed for %s.", kind, ref.label)
+            else:
+                logger.info("Pre-check unavailable (%s); proceeding without it.",
+                            "; ".join(reasons) or "no decision returned")
+                break  # one 'unavailable' answers for the whole tenant
+        if denied:
+            logger.error("Nothing was submitted and no credits were spent. Fix the cause "
+                         "above, or pass --no-check to submit anyway.")
+            return False
+        return True
+
+    def check(self, project: str, args) -> int:
+        """`ai-assist check`: run only the free pre-check and print decisions."""
+        refs = self._select(project, args, require_selector=True)
+        if refs is None:
+            return 1
+        kind = "remediation" if args.remediation else "triage"
+        worst = 0
+        for ref in refs:
+            decision, reasons = self._check_one(kind, ref)
+            logger.info("[%s] %s %s: %s%s", ref.severity, ref.engine.upper(), ref.label,
+                        decision, f" ({', '.join(reasons)})" if reasons else "")
+            if decision == "DENY":
+                worst = 1
+        return worst
 
     # --------------------------------------------------------------- credits
     def credits_info(self) -> dict | None:
@@ -329,46 +446,139 @@ class AiAssistManager:
         if not refs:
             return 0
         scan_id = refs[0].scan_id
-        buckets = buckets_from(refs)
-        payload: dict = {"scanID": scan_id, "projectID": refs[0].project_id,
-                         "buckets": buckets}
-        if args.force:
-            payload["force"] = True
+        project_id = refs[0].project_id
+        v1_payload: dict = {"scanID": scan_id, "projectID": project_id,
+                            "buckets": buckets_from(refs)}
+        v2_payload: dict = {"projectID": project_id, "selection": selection_from(refs)}
+        # v2 has no force: live 2026-12-12 it was accepted and silently ignored.
+        # So --force keeps the (deprecated) v1 route, which honors it.
+        use_v1 = bool(args.force)
+        if use_v1:
+            v1_payload["force"] = True
+            logger.info("--force uses the deprecated v1 triage endpoint (v2 has no "
+                        "force option).")
 
         logger.info("AI Triage Assist — project '%s', scan %s", refs[0].project_name, scan_id)
         for ref in refs:
             logger.info("  [%s] %s %s", ref.severity, ref.engine.upper(), ref.label)
+        if not self._precheck("triage", refs, args):
+            return 1
         before_credits = self._preflight_credits(refs, "triage")
         if self.cfg.dry_run:
-            logger.info("[dry-run] would POST /api/ai-triage/triage: %s", json.dumps(payload))
+            if use_v1:
+                logger.info("[dry-run] would POST /api/ai-triage/triage: %s",
+                            json.dumps(v1_payload))
+            else:
+                logger.info("[dry-run] would POST /api/ai-triage/v2/triage: %s",
+                            json.dumps(v2_payload))
             return 0
 
-        try:
-            resp = self.api.post("ai-triage/triage", payload,
-                                 extra_headers=AI_HEADERS) or {}
-        except requests.exceptions.HTTPError as exc:
-            logger.error("AI Triage request failed. %s", _http_hint(exc))
+        resp, used_v1 = self._post_v2_or_v1(
+            lambda: self.api.post(_TRIAGE_V2, v2_payload, extra_headers=AI_HEADERS),
+            lambda: self.api.post(_TRIAGE_V1, v1_payload, extra_headers=AI_HEADERS),
+            "AI Triage", force_v1=use_v1)
+        if resp is None:
             return 1
-        if resp.get("published") is False:
-            logger.info("Duplicate request — an identical triage is already %s "
-                        "(nothing new was enqueued; pass --force to re-run).",
-                        resp.get("existingTriageState") or "in flight")
+        if used_v1:
+            if resp.get("published") is False:
+                logger.info("Duplicate request — an identical triage is already %s "
+                            "(nothing new was enqueued; pass --force to re-run).",
+                            resp.get("existingTriageState") or "in flight")
+            else:
+                logger.info("Accepted: triageID=%s (%d finding(s) submitted)",
+                            resp.get("triageID") or "?", len(refs))
+                self._report_spend(before_credits, "triage")
         else:
-            logger.info("Accepted: triageID=%s (%d finding(s) submitted)",
-                        resp.get("triageID") or "?", len(refs))
-            self._report_spend(before_credits, "triage")
+            adopted = sum(int(s.get("adopted") or 0) for s in resp.get("selection") or [])
+            published = sum(int(s.get("published") or 0) for s in resp.get("selection") or [])
+            if resp.get("published") is False or not resp.get("triageJobId"):
+                logger.info("Nothing new enqueued: %d finding(s) adopted (already in "
+                            "flight or done). No credits spent. v2 cannot force a re-run; "
+                            "use --force (v1) for that.", adopted)
+            else:
+                logger.info("Accepted: triageJobId=%s — %d finding(s) in %s group(s); "
+                            "%d new, %d already in flight or done.",
+                            resp.get("triageJobId"), resp.get("expectedTotal") or len(refs),
+                            resp.get("expectedGroups") or "?", published, adopted)
+                self._report_spend(before_credits, "triage")
         if args.wait:
             return self._wait_triage(refs, args)
         logger.info("Read results with: ai-assist triage-status --project \"%s\"%s",
                     refs[0].project_name, f" --match \"{args.match}\"" if args.match else "")
         return 0
 
-    def _wait_triage(self, refs: list[FindingRef], args) -> int:
-        """Poll the submitted findings' groups until their verdicts land.
+    def _post_v2_or_v1(self, post_v2, post_v1, label: str, *,
+                       force_v1: bool = False) -> tuple[dict | None, bool]:
+        """POST v2, falling back to v1 when the tenant does not serve v2 (404/405).
 
+        `post_v2` / `post_v1` are zero-arg callables making the actual call, so
+        each call site keeps a literal `self.api.post(_CONST, ...)` that
+        validate_spec.py can see. Returns (response, used_v1); response is None
+        on a hard failure.
+        """
+        if not force_v1:
+            try:
+                return (post_v2() or {}), False
+            except requests.exceptions.HTTPError as exc:
+                if _status_of(exc) not in _V2_FALLBACK:
+                    logger.error("%s request failed. %s", label, _http_hint(exc))
+                    return None, False
+                logger.info("%s v2 is not served here (HTTP %s); using v1.",
+                            label, _status_of(exc))
+        try:
+            return (post_v1() or {}), True
+        except requests.exceptions.HTTPError as exc:
+            logger.error("%s request failed. %s", label, _http_hint(exc))
+            return None, True
+
+    def _bulk_triage_wait(self, project_id: str, group_ids: list[str],
+                          timeout: int | None) -> bool:
+        """Poll the bulk lifecycle endpoint until every group is terminal.
+
+        Returns True when all groups reached succeeded/failed/cancelled, False
+        when the endpoint is unavailable or a group is UNKNOWN to it. An unknown
+        id comes back in no bucket at all (live 2026-12-12: the results API's
+        numeric groupId does this), which must never be read as "done".
+        """
+        pid = encode_path_segment(project_id)
+        deadline = time.time() + (timeout or _POLL_TIMEOUT)
+        while True:
+            try:
+                body = self.api.post(f"ai-triage/triage/{pid}/status",
+                                     {"groupIds": group_ids},
+                                     extra_headers=AI_HEADERS) or {}
+            except requests.exceptions.HTTPError as exc:
+                logger.debug("Bulk triage status unavailable (HTTP %s)", _status_of(exc))
+                return False
+            terminal = set(body.get("succeeded") or []) | set(body.get("failed") or []) \
+                | set(body.get("cancelled") or [])
+            pending = set(body.get("queued") or []) | set(body.get("inProgress") or [])
+            unknown = [g for g in group_ids if g not in terminal and g not in pending]
+            if unknown and not pending:
+                logger.debug("Bulk status does not know group(s) %s", unknown)
+                return False
+            if not pending and not unknown:
+                for g in body.get("failed") or []:
+                    logger.warning("  group %s: triage FAILED", g)
+                return True
+            if time.time() >= deadline:
+                logger.warning("Timed out waiting for %d group(s) — they may still be "
+                               "running; re-run triage-status to check.", len(pending))
+                return True
+            logger.info("  triage: %d done, %d queued or running…", len(terminal), len(pending))
+            time.sleep(_POLL_INTERVAL)
+
+    def _wait_triage(self, refs: list[FindingRef], args) -> int:
+        """Wait for the submitted findings' verdicts, then print them.
+
+        First tries the bulk lifecycle endpoint (one call for all groups); if it
+        cannot vouch for every group, falls back to polling each group's verdict.
         One analysis covers a whole group, so duplicate group ids are collapsed
         — polling the same group once per member would just multiply the reads.
         """
+        gids = list(dict.fromkeys(r.group_id for r in refs if r.group_id))
+        bulk_done = bool(gids) and self._bulk_triage_wait(refs[0].project_id, gids,
+                                                          args.timeout)
         seen: set[str] = set()
         for ref in refs:
             if not ref.group_id or ref.group_id in seen:
@@ -377,7 +587,7 @@ class AiAssistManager:
             body = self._wait_for(
                 lambda: self._get_triage_any(ref.project_id, ref.group_candidates(),
                                              v1=args.v1),
-                self._triage_done, True, args.timeout, ref.label)
+                self._triage_done, not bulk_done, args.timeout, ref.label)
             if body is None:
                 logger.info("%s: no analysis returned yet (group %s)", ref.label, ref.group_id)
             elif args.json:
@@ -532,36 +742,80 @@ class AiAssistManager:
         if not refs:
             return 0
         scan_id = refs[0].scan_id
-        payload = {"scanID": scan_id, "projectID": refs[0].project_id,
-                   "buckets": buckets_from(refs)}
+        v1_payload = {"scanID": scan_id, "projectID": refs[0].project_id,
+                      "buckets": buckets_from(refs)}
+        v2_payload = {"projectID": refs[0].project_id, "selection": selection_from(refs)}
 
         logger.info("AI Remediation Assist — project '%s', scan %s",
                     refs[0].project_name, scan_id)
         for ref in refs:
             logger.info("  [%s] %s %s", ref.severity, ref.engine.upper(), ref.label)
+        if not self._precheck("remediation", refs, args):
+            return 1
         before_credits = self._preflight_credits(refs, "remediation")
         if self.cfg.dry_run:
-            logger.info("[dry-run] would POST /api/remediation/remediate: %s", json.dumps(payload))
+            logger.info("[dry-run] would POST /api/remediation/v2/remediate: %s",
+                        json.dumps(v2_payload))
             return 0
 
-        try:
-            resp = self.api.post("remediation/remediate", payload,
-                                 extra_headers=AI_HEADERS) or {}
-        except requests.exceptions.HTTPError as exc:
-            logger.error("AI Remediation request failed. %s", _http_hint(exc))
+        resp, _used_v1 = self._post_v2_or_v1(
+            lambda: self.api.post(_REMEDIATE_V2, v2_payload, extra_headers=AI_HEADERS),
+            lambda: self.api.post(_REMEDIATE_V1, v1_payload, extra_headers=AI_HEADERS),
+            "AI Remediation")
+        if resp is None:
             return 1
+        job_id = resp.get("remediationJobId")
         if resp.get("published") is False:
-            logger.info("Duplicate request — identical remediation already %s.",
-                        resp.get("existingState") or "in flight")
+            adopted = sum(int(s.get("adopted") or 0) for s in resp.get("selection") or [])
+            logger.info("Nothing new enqueued — identical remediation already %s%s. "
+                        "No credits spent.",
+                        resp.get("existingState") or "in flight or done",
+                        f" ({adopted} finding(s) adopted)" if adopted else "")
         else:
             logger.info("Accepted: remediationJobId=%s (%d finding(s) submitted)",
-                        resp.get("remediationJobId") or "?", len(refs))
+                        job_id or "?", resp.get("expectedTotal") or len(refs))
             self._report_spend(before_credits, "remediation")
         if args.wait:
+            if job_id:
+                self._wait_remediation_job(str(job_id), args.timeout)
             return self.remediation_details(project, args)
         logger.info("Read results with: ai-assist remediation-details --project \"%s\"%s",
                     refs[0].project_name, f" --match \"{args.match}\"" if args.match else "")
         return 0
+
+    def _wait_remediation_job(self, job_id: str, timeout: int | None) -> None:
+        """Poll GET remediation-jobs/{id} until COMPLETED or FAILED.
+
+        Live 2026-12-12: one SAST finding sat at RUNNING 0% for ~2.5 min, then
+        jumped to COMPLETED 100%. Best-effort: on any read error, return and let
+        the per-result details polling take over.
+        """
+        jid = encode_path_segment(job_id)
+        deadline = time.time() + (timeout or _POLL_TIMEOUT)
+        last = None
+        while time.time() < deadline:
+            try:
+                body = self.api.get(f"remediation/remediation-jobs/{jid}",
+                                    extra_headers=AI_HEADERS) or {}
+            except requests.exceptions.HTTPError as exc:
+                logger.debug("Remediation job status unavailable (HTTP %s)", _status_of(exc))
+                return
+            status = str(body.get("status") or "").upper()
+            progress = body.get("progress") or {}
+            if status in ("COMPLETED", "FAILED"):
+                logger.info("Remediation job %s: %s — %s succeeded, %s failed, %s cancelled.",
+                            status, job_id, len(progress.get("success") or []),
+                            len(progress.get("failed") or []),
+                            len(progress.get("cancelled") or []))
+                return
+            pct = body.get("percentage")
+            if pct != last:
+                logger.info("  remediation job: %s %s%% (%s of %s)", status or "?", pct,
+                            progress.get("completed"), progress.get("totalVulnerabilities"))
+                last = pct
+            time.sleep(_POLL_INTERVAL)
+        logger.warning("Remediation job %s still running after %ss; re-run "
+                       "remediation-details to check.", job_id, timeout or _POLL_TIMEOUT)
 
     def _get_remediation(self, scan_id: str, result_id: str) -> dict | None:
         path = (f"remediation/remediation-details/{encode_path_segment(scan_id)}/"
@@ -683,6 +937,13 @@ def _add_selection_flags(sp, *, with_limit: bool = True) -> None:
                              "by --limit unless you raise it)")
 
 
+def _add_check_flags(sp) -> None:
+    sp.add_argument("--no-check", action="store_true",
+                    help="skip the free pre-check (POST .../v2/.../check) before submitting")
+    sp.add_argument("--check-all", action="store_true",
+                    help="pre-check every selected finding, not just the first")
+
+
 def _add_wait_flags(sp) -> None:
     sp.add_argument("--wait", action="store_true", help="poll until the analysis completes")
     sp.add_argument("--timeout", type=int, default=_POLL_TIMEOUT,
@@ -705,10 +966,18 @@ def main(argv: list[str] | None = None) -> int:
     t = sub.add_parser("triage", help="initiate AI Triage Assist (consumes AI credits)")
     _add_selection_flags(t)
     t.add_argument("--force", action="store_true",
-                   help="bypass idempotency and re-run an identical triage")
+                   help="bypass idempotency and re-run an identical triage. Uses the "
+                        "deprecated v1 endpoint: v2 has no force option")
     t.add_argument("--v1", action="store_true",
                    help="read results back with the documented V1 shape (with --wait)")
+    _add_check_flags(t)
     _add_wait_flags(t)
+
+    ck = sub.add_parser("check", help="free pre-check: would triage/remediation be allowed? "
+                                      "(no job, no credits)")
+    _add_selection_flags(ck)
+    ck.add_argument("--remediation", action="store_true",
+                    help="check remediation instead of triage")
 
     ts = sub.add_parser("triage-status", help="retrieve AI triage verdicts")
     _add_selection_flags(ts, with_limit=False)
@@ -721,6 +990,7 @@ def main(argv: list[str] | None = None) -> int:
 
     r = sub.add_parser("remediate", help="initiate AI Remediation Assist (consumes AI credits)")
     _add_selection_flags(r)
+    _add_check_flags(r)
     _add_wait_flags(r)
 
     rd = sub.add_parser("remediation-details", help="retrieve AI remediation output")
@@ -759,6 +1029,8 @@ def main(argv: list[str] | None = None) -> int:
         return mgr.triage(project, args)
     if args.cmd == "triage-status":
         return mgr.triage_status(project, args)
+    if args.cmd == "check":
+        return mgr.check(project, args)
     if args.cmd == "remediate":
         return mgr.remediate(project, args)
     if args.cmd == "remediation-details":

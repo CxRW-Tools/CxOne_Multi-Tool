@@ -181,7 +181,7 @@ Every command, one line each. `SKILL.md` has the flags and the safety rules;
 | `results` | `summary`, `show`, `kpi` |
 | `report` | `generate` (pdf/json/csv), `sbom` |
 | `audit` | `list` |
-| `triage-simulate` / `triage-real` / `ai-assist` | simulated triage; `prepare` and `apply`; `find`, `triage`, `triage-status`, `remediate`, `remediation-details`, `credits`, `discard` |
+| `triage-simulate` / `triage-real` / `ai-assist` | simulated triage; `prepare` and `apply`; `find`, `check`, `triage`, `triage-status`, `remediate`, `remediation-details`, `credits`, `discard` |
 | `provision` / `export` / `quickstart` / `purge` | blueprint apply, blueprint export, apply then scan then triage, ordered teardown |
 | `identities` | `list`, `test`, `add`, `remove`, `import` |
 | `agent` | `run`, `plan` (real activity over real time) |
