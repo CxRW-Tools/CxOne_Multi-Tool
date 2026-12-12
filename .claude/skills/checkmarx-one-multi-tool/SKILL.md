@@ -1,7 +1,7 @@
 ---
 name: checkmarx-one-multi-tool
 metadata:
-  version: 3.59.2
+  version: 3.59.3
 description: >-
   Manage Checkmarx One (CxOne) tenants end to end — built for Solution Engineers
   creating and maintaining realistic demo and POV environments. Use this skill
@@ -757,6 +757,15 @@ without a selector (`--match` / `--severity` / `--engine` / `--result-ids`, or a
 explicit `--all`) and cap at `--limit 10`, because the live API happily accepts
 "every finding in the scan" and bills for it. When relaying a dry-run, state the
 finding COUNT as the cost, not just the names.
+
+**One request holds at most 200 result IDs.** The v2 triage endpoint rejects a larger
+selection with `HTTP 400` and `{"detail": "selection exceeds maximum of 200 result
+IDs"}`. Nothing is submitted and no credits are charged. The tool's own 400 hint
+("a result id that is not in this scan...") points at the wrong cause for this case,
+so read the `Body:` it prints. For more than 200 findings, split them into batches of
+up to 200 per project (for example 151 + 151 for 302), and say so in the dry-run you
+relay. The cost is the same (about 1 credit per finding), and a 188-finding request
+(under the cap) is known to work.
 
 **Always state the price before asking for the yes.** `ai-assist credits` reads
 the tenant balance (`GET /api/credits/info` — undocumented, found by probing),
