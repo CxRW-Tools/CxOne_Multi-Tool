@@ -820,7 +820,7 @@ live-verified on 2026-07-31**; the bundled spec previously carried three
 
 | Method | Path | Notes |
 |---|---|---|
-| POST | `ai-triage/v2/triage` | **used since v3.59.0**; `{projectID, selection:[{scanID, scannerType, resultIDs}]}`; 202 + `triageJobId`, `expectedGroups`, per-selection `published`/`adopted`. Duplicate: `published:false`, `triageJobId:null`. `force` is ignored |
+| POST | `ai-triage/v2/triage` | **used since v3.59.0**; `{projectID, selection:[{scanID, scannerType, resultIDs}]}`; 202 + `triageJobId`, `expectedGroups`, per-selection `published`/`adopted`. Duplicate: `published:false`, `triageJobId:null`. `force` is ignored. **At most 200 `resultIDs` per request**: more returns 400 `{"detail":"selection exceeds maximum of 200 result IDs"}` with no job and no charge; batch larger selections |
 | POST | `ai-triage/v2/triage/check` | free pre-check, one result; `ALLOW`/`DENY`/`UNAVAILABLE`. 403 when the `AI_TR_ACCESS_CONTROL_ENABLED` flag is off |
 | POST | `ai-triage/triage/{project_id}/status` | bulk lifecycle by group id (hash form); unknown ids appear in no bucket |
 | POST | `ai-triage/triage` | v1, **deprecated**; still used for `--force` and as a 404/405 fallback; 202 + `triageID` |
