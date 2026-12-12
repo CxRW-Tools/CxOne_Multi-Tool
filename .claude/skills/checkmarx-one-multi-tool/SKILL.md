@@ -1,7 +1,7 @@
 ---
 name: checkmarx-one-multi-tool
 metadata:
-  version: 3.59.3
+  version: 3.59.4
 description: >-
   Manage Checkmarx One (CxOne) tenants end to end — built for Solution Engineers
   creating and maintaining realistic demo and POV environments. Use this skill
@@ -760,12 +760,15 @@ finding COUNT as the cost, not just the names.
 
 **One request holds at most 200 result IDs.** The v2 triage endpoint rejects a larger
 selection with `HTTP 400` and `{"detail": "selection exceeds maximum of 200 result
-IDs"}`. Nothing is submitted and no credits are charged. The tool's own 400 hint
-("a result id that is not in this scan...") points at the wrong cause for this case,
-so read the `Body:` it prints. For more than 200 findings, split them into batches of
-up to 200 per project (for example 151 + 151 for 302), and say so in the dry-run you
-relay. The cost is the same (about 1 credit per finding), and a 188-finding request
-(under the cap) is known to work.
+IDs"}`. Nothing is submitted and no credits are charged. Since v3.59.4 `triage` and
+`remediate` **split larger selections into batches of up to 200 automatically**
+(`MAX_IDS_PER_REQUEST` in `ai_assist.py`), and the dry-run prints one `would POST`
+per batch, so say "N findings in M batches" when you relay it. The cost is the same
+(about 1 credit per finding). Batches go out in order; if one fails the run stops and
+reports how many findings in earlier batches WERE already submitted (their states
+changed). The cap is verified live for triage (302 -> 400, 188 -> accepted); the
+**remediation endpoint is assumed to share it but that is unverified**, and batching
+is harmless either way. `triage --force` (v1) is not batched.
 
 **Always state the price before asking for the yes.** `ai-assist credits` reads
 the tenant balance (`GET /api/credits/info` — undocumented, found by probing),

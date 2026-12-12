@@ -60,6 +60,13 @@ AI_HEADERS = {"Accept": "*/*; version=1.0"}
 # Credit-consuming calls are capped unless the caller opts out explicitly.
 DEFAULT_LIMIT = 10
 
+# One v2 request may carry at most this many result IDs: live 2026-12-12 the
+# triage endpoint answered 302 IDs with HTTP 400 {"detail": "selection exceeds
+# maximum of 200 result IDs"} (no job, no charge); 188 in one request was
+# accepted. The remediation endpoint is assumed to share the limit (unverified),
+# and batching is harmless either way, so both verbs split at this size.
+MAX_IDS_PER_REQUEST = 200
+
 # Credit cost per Assist action, DERIVED from live consumption data rather than
 # published anywhere: on 2026-07-31 this tenant's `GET /api/credits/consumption`
 # reported 424 triage + 72 remediation transactions against 640 credits used,
@@ -109,6 +116,10 @@ def _http_hint(exc: requests.exceptions.HTTPError) -> str:
         return ("HTTP 403 — Checkmarx Assist is not enabled for this tenant (or "
                 "the API key's roles do not permit it). This is a tenant "
                 f"feature flag, not a bad request. Body: {body}")
+    if code == 400 and "exceeds maximum" in body:
+        return (f"HTTP 400 — too many result ids in one request (limit "
+                f"{MAX_IDS_PER_REQUEST}). Nothing was submitted and no credits "
+                f"were charged; the tool normally batches this itself. Body: {body}")
     if code == 400:
         return (f"HTTP 400 — the service rejected the selection. The usual cause is a "
                 f"result id that is not in this scan for that engine, or an `id` "
@@ -131,6 +142,11 @@ def _numeric_fields(info: dict) -> dict:
             except ValueError:
                 pass
     return out
+
+
+def chunk_refs(refs: list[FindingRef], size: int = MAX_IDS_PER_REQUEST) -> list[list[FindingRef]]:
+    """Split a selection into batches that each fit one v2 request."""
+    return [refs[i:i + size] for i in range(0, len(refs), size)] or [[]]
 
 
 def selection_from(refs: list[FindingRef]) -> list[dict]:
@@ -449,7 +465,6 @@ class AiAssistManager:
         project_id = refs[0].project_id
         v1_payload: dict = {"scanID": scan_id, "projectID": project_id,
                             "buckets": buckets_from(refs)}
-        v2_payload: dict = {"projectID": project_id, "selection": selection_from(refs)}
         # v2 has no force: live 2026-12-12 it was accepted and silently ignored.
         # So --force keeps the (deprecated) v1 route, which honors it.
         use_v1 = bool(args.force)
@@ -464,21 +479,55 @@ class AiAssistManager:
         if not self._precheck("triage", refs, args):
             return 1
         before_credits = self._preflight_credits(refs, "triage")
+        chunks = [refs] if use_v1 else chunk_refs(refs)
+        if len(chunks) > 1:
+            logger.info("%d findings exceed the %d-id request limit: submitting in %d "
+                        "batches of up to %d.", len(refs), MAX_IDS_PER_REQUEST,
+                        len(chunks), MAX_IDS_PER_REQUEST)
         if self.cfg.dry_run:
             if use_v1:
                 logger.info("[dry-run] would POST /api/ai-triage/triage: %s",
                             json.dumps(v1_payload))
             else:
-                logger.info("[dry-run] would POST /api/ai-triage/v2/triage: %s",
-                            json.dumps(v2_payload))
+                for i, chunk in enumerate(chunks, 1):
+                    logger.info("[dry-run] would POST /api/ai-triage/v2/triage%s: %s",
+                                f" (batch {i}/{len(chunks)}, {len(chunk)} findings)"
+                                if len(chunks) > 1 else "",
+                                json.dumps({"projectID": project_id,
+                                            "selection": selection_from(chunk)}))
             return 0
 
+        done = 0
+        for i, chunk in enumerate(chunks, 1):
+            if not self._triage_batch(chunk, i, len(chunks), project_id, use_v1,
+                                      v1_payload, before_credits):
+                if len(chunks) > 1:
+                    logger.error("Batch %d of %d failed. %d finding(s) in earlier batches "
+                                 "WERE submitted and their triage state will change.",
+                                 i, len(chunks), done)
+                return 1
+            done += len(chunk)
+        if args.wait:
+            return self._wait_triage(refs, args)
+        logger.info("Read results with: ai-assist triage-status --project \"%s\"%s",
+                    refs[0].project_name, f" --match \"{args.match}\"" if args.match else "")
+        return 0
+
+    def _triage_batch(self, refs: list[FindingRef], idx: int, total: int,
+                      project_id: str, use_v1: bool, v1_payload: dict,
+                      before_credits) -> bool:
+        """POST one batch of a triage selection; True when the service accepted it."""
+        label = f"AI Triage (batch {idx}/{total})" if total > 1 else "AI Triage"
+        v2_payload = {"projectID": project_id, "selection": selection_from(refs)}
+        if not use_v1:
+            v1_payload = {"scanID": refs[0].scan_id, "projectID": project_id,
+                          "buckets": buckets_from(refs)}
         resp, used_v1 = self._post_v2_or_v1(
             lambda: self.api.post(_TRIAGE_V2, v2_payload, extra_headers=AI_HEADERS),
             lambda: self.api.post(_TRIAGE_V1, v1_payload, extra_headers=AI_HEADERS),
-            "AI Triage", force_v1=use_v1)
+            label, force_v1=use_v1)
         if resp is None:
-            return 1
+            return False
         if used_v1:
             if resp.get("published") is False:
                 logger.info("Duplicate request — an identical triage is already %s "
@@ -501,11 +550,7 @@ class AiAssistManager:
                             resp.get("triageJobId"), resp.get("expectedTotal") or len(refs),
                             resp.get("expectedGroups") or "?", published, adopted)
                 self._report_spend(before_credits, "triage")
-        if args.wait:
-            return self._wait_triage(refs, args)
-        logger.info("Read results with: ai-assist triage-status --project \"%s\"%s",
-                    refs[0].project_name, f" --match \"{args.match}\"" if args.match else "")
-        return 0
+        return True
 
     def _post_v2_or_v1(self, post_v2, post_v1, label: str, *,
                        force_v1: bool = False) -> tuple[dict | None, bool]:
@@ -742,10 +787,6 @@ class AiAssistManager:
         if not refs:
             return 0
         scan_id = refs[0].scan_id
-        v1_payload = {"scanID": scan_id, "projectID": refs[0].project_id,
-                      "buckets": buckets_from(refs)}
-        v2_payload = {"projectID": refs[0].project_id, "selection": selection_from(refs)}
-
         logger.info("AI Remediation Assist — project '%s', scan %s",
                     refs[0].project_name, scan_id)
         for ref in refs:
@@ -753,17 +794,57 @@ class AiAssistManager:
         if not self._precheck("remediation", refs, args):
             return 1
         before_credits = self._preflight_credits(refs, "remediation")
+        project_id = refs[0].project_id
+        chunks = chunk_refs(refs)
+        if len(chunks) > 1:
+            logger.info("%d findings exceed the %d-id request limit: submitting in %d "
+                        "batches of up to %d.", len(refs), MAX_IDS_PER_REQUEST,
+                        len(chunks), MAX_IDS_PER_REQUEST)
         if self.cfg.dry_run:
-            logger.info("[dry-run] would POST /api/remediation/v2/remediate: %s",
-                        json.dumps(v2_payload))
+            for i, chunk in enumerate(chunks, 1):
+                logger.info("[dry-run] would POST /api/remediation/v2/remediate%s: %s",
+                            f" (batch {i}/{len(chunks)}, {len(chunk)} findings)"
+                            if len(chunks) > 1 else "",
+                            json.dumps({"projectID": project_id,
+                                        "selection": selection_from(chunk)}))
             return 0
 
+        job_ids: list[str] = []
+        done = 0
+        for i, chunk in enumerate(chunks, 1):
+            job_id = self._remediate_batch(chunk, i, len(chunks), project_id, before_credits)
+            if job_id is False:
+                if len(chunks) > 1:
+                    logger.error("Batch %d of %d failed. %d finding(s) in earlier batches "
+                                 "WERE submitted.", i, len(chunks), done)
+                return 1
+            if job_id:
+                job_ids.append(str(job_id))
+            done += len(chunk)
+        if args.wait:
+            for job_id in job_ids:
+                self._wait_remediation_job(job_id, args.timeout)
+            return self.remediation_details(project, args)
+        logger.info("Read results with: ai-assist remediation-details --project \"%s\"%s",
+                    refs[0].project_name, f" --match \"{args.match}\"" if args.match else "")
+        return 0
+
+    def _remediate_batch(self, refs: list[FindingRef], idx: int, total: int,
+                         project_id: str, before_credits):
+        """POST one batch of a remediation selection.
+
+        Returns False on a hard failure, otherwise the remediationJobId (or None
+        when nothing new was enqueued)."""
+        label = f"AI Remediation (batch {idx}/{total})" if total > 1 else "AI Remediation"
+        v1_payload = {"scanID": refs[0].scan_id, "projectID": project_id,
+                      "buckets": buckets_from(refs)}
+        v2_payload = {"projectID": project_id, "selection": selection_from(refs)}
         resp, _used_v1 = self._post_v2_or_v1(
             lambda: self.api.post(_REMEDIATE_V2, v2_payload, extra_headers=AI_HEADERS),
             lambda: self.api.post(_REMEDIATE_V1, v1_payload, extra_headers=AI_HEADERS),
-            "AI Remediation")
+            label)
         if resp is None:
-            return 1
+            return False
         job_id = resp.get("remediationJobId")
         if resp.get("published") is False:
             adopted = sum(int(s.get("adopted") or 0) for s in resp.get("selection") or [])
@@ -775,13 +856,7 @@ class AiAssistManager:
             logger.info("Accepted: remediationJobId=%s (%d finding(s) submitted)",
                         job_id or "?", resp.get("expectedTotal") or len(refs))
             self._report_spend(before_credits, "remediation")
-        if args.wait:
-            if job_id:
-                self._wait_remediation_job(str(job_id), args.timeout)
-            return self.remediation_details(project, args)
-        logger.info("Read results with: ai-assist remediation-details --project \"%s\"%s",
-                    refs[0].project_name, f" --match \"{args.match}\"" if args.match else "")
-        return 0
+        return job_id
 
     def _wait_remediation_job(self, job_id: str, timeout: int | None) -> None:
         """Poll GET remediation-jobs/{id} until COMPLETED or FAILED.
