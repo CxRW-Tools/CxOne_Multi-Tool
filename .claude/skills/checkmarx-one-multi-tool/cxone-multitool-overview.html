@@ -525,7 +525,7 @@
     <div class="cap-card">
       <span class="cap-icon">🔍</span>
       <div class="cap-title">Scans &amp; Results</div>
-      <div class="cap-desc">Run scans across every engine — SAST, SCA, IaC, Containers, Secrets, API Security — then check status, compare scans, and see findings by engine and severity, per project or per application.</div>
+      <div class="cap-desc">Run scans across every engine — SAST, SCA, IaC, Containers, Secrets, API Security — then check status, compare scans, and see findings by engine and severity, per project or per application. Add <strong>Checkmarx&nbsp;Fusion</strong> AI-assisted SAST to any scan and pick the model (Opus&nbsp;5.5, Opus&nbsp;4.7 or Haiku&nbsp;4.5); it is off unless you ask for it.</div>
     </div>
     <div class="cap-card">
       <span class="cap-icon">🎯</span>
@@ -535,7 +535,7 @@
     <div class="cap-card">
       <span class="cap-icon">🛠️</span>
       <div class="cap-title">AI Remediation</div>
-      <div class="cap-desc">Checkmarx Remediation Assist generates the actual fix — analysis, code diff, and tests — and can open a pull request. Spends AI credits; the tool always shows the balance and cost before you confirm.</div>
+      <div class="cap-desc">Checkmarx Remediation Assist generates the actual fix — analysis, code diff, and tests — and can open a pull request. Spends AI credits; the tool always shows the balance and cost before you confirm, runs the platform&apos;s free pre-check where it is enabled, and reports live job progress.</div>
     </div>
     <div class="cap-card">
       <span class="cap-icon">📄</span>
@@ -675,7 +675,8 @@
       <div class="triage-body">
         The platform&apos;s own agentic triage for SAST and SCA findings: reachability,
         exploitability and attackability with a confidence score and reasoning trace.
-        Remediation Assist goes further and writes the fix.
+        Remediation Assist goes further and writes the fix. Runs on the current
+        (v2) Assist API, so repeat requests are recognized and never billed twice.
       </div>
       <div class="triage-cost" style="color:#6d28d9;">Uses Checkmarx AI credits</div>
     </div>
@@ -714,7 +715,7 @@
       <tr><td><code>quickstart</code></td><td>Blueprint → scan → triage in a single step.</td><td class="vsay">&quot;Stand up a demo tenant for Acme and populate it&quot;</td></tr>
 
       <tr class="vgroup"><td colspan="3">Scanning &amp; findings</td></tr>
-      <tr><td><code>scan</code></td><td>Trigger scans by name or a random share of projects; check status and history; report lines of code and per-engine statistics (incl. IaC); pull bulk scan data, timelines and engine logs; cancel or delete scans in bulk (previewed first).</td><td class="vsay">&quot;Scan a bunch of the projects&quot; &middot; &quot;How many lines of code are in this tenant?&quot; &middot; &quot;Export stats for the last 50 scans&quot; &middot; &quot;Delete the scans that tool created&quot;</td></tr>
+      <tr><td><code>scan</code></td><td>Trigger scans by name or a random share of projects, optionally with <strong>Fusion</strong> AI-assisted SAST and a chosen model (opt-in, spends AI credits); check status and history; report lines of code and per-engine statistics (incl. IaC); pull bulk scan data, timelines and engine logs; cancel or delete scans in bulk (previewed first).</td><td class="vsay">&quot;Scan a bunch of the projects&quot; &middot; &quot;How many lines of code are in this tenant?&quot; &middot; &quot;Export stats for the last 50 scans&quot; &middot; &quot;Delete the scans that tool created&quot; &middot; &quot;Scan CPP Goat with Fusion on Haiku&quot;</td></tr>
       <tr><td><code>results</code></td><td>Counts by engine and severity, drill into individual findings, or tenant-wide KPIs.</td><td class="vsay">&quot;Show me the critical SAST and SCA results for X&quot;</td></tr>
       <tr><td><code>audit</code></td><td>Search and export tenant activity: who did what, and when.</td><td class="vsay">&quot;What changed in this tenant yesterday?&quot;</td></tr>
       <tr><td><code>report</code></td><td>PDF / JSON / CSV scan reports and CycloneDX &amp; SPDX SBOMs.</td><td class="vsay">&quot;Generate a PDF report for that scan&quot;</td></tr>
@@ -722,7 +723,7 @@
       <tr class="vgroup"><td colspan="3">Triage</td></tr>
       <tr><td><code>triage-simulate</code></td><td><strong>Invented</strong> states and comments, tuned to look like a real team&apos;s backlog. Fast and free; not real verdicts.</td><td class="vsay">&quot;Make the results look lived-in&quot; &middot; &quot;Triage some findings so it&apos;s not all To Verify&quot;</td></tr>
       <tr><td><code>triage-real</code></td><td><strong>A genuine review by the assistant</strong>, reading the exact scanned source, with real comments citing specific lines. Free. Won&apos;t guess — findings it can&apos;t read are left alone.</td><td class="vsay">&quot;Actually review the injection findings and triage them for real&quot;</td></tr>
-      <tr><td><code>ai-assist</code></td><td><strong>Checkmarx Assist</strong>: AI Triage (reachability / exploitability / confidence) and AI Remediation (code fix, tests, optional pull request). <strong>Spends AI credits</strong> — balance and cost are always shown first.</td><td class="vsay">&quot;Run AI triage on the SQL injection&quot; &middot; &quot;How many AI credits do we have left?&quot; &middot; &quot;Remediate these four&quot;</td></tr>
+      <tr><td><code>ai-assist</code></td><td><strong>Checkmarx Assist</strong>: AI Triage (reachability / exploitability / confidence) and AI Remediation (code fix, tests, optional pull request), on the v2 Assist API with a free pre-check and live job progress. <strong>Spends AI credits</strong> — balance and cost are always shown first, and duplicates are never billed twice.</td><td class="vsay">&quot;Run AI triage on the SQL injection&quot; &middot; &quot;How many AI credits do we have left?&quot; &middot; &quot;Remediate these four&quot; &middot; &quot;Would AI triage be allowed on this one?&quot;</td></tr>
 
       <tr class="vgroup"><td colspan="3">Realism over time</td></tr>
       <tr><td><code>agent</code></td><td>Real scans and triage spread across real days, weighted to business hours, with per-project cadence. No simulation, no time compression.</td><td class="vsay">&quot;Run realistic activity through next Friday&quot;</td></tr>
@@ -1182,7 +1183,7 @@
 
 <!-- ════════════ FOOTER ════════════ -->
 <div style="text-align:center; padding: 28px 24px 40px; font-size: 12px; color: #94a3b8;">
-  Checkmarx One Multi-Tool · Powered by Claude · Session log: se_demo · Doc updated 2026-10-14
+  Checkmarx One Multi-Tool · Powered by Claude · Session log: se_demo · Doc updated 2026-12-12
 </div>
 
 </body>
