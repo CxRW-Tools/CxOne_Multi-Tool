@@ -145,8 +145,9 @@ the coding assistant against the exact scanned source, written back as real
 states and comments; free, and it refuses to guess when the code can't be read —
 Criticals it confirms are written as `Urgent`, since a confirmed-exploitable
 Critical is the drop-everything tier),
-and `ai-assist` (Checkmarx Assist AI Triage + Remediation — real, and spends AI
-credits, with balance and cost shown before every run), **triage history**
+and `ai-assist` (Checkmarx Assist AI Triage + Remediation — real, spends AI
+credits, and **changes the triage state of every finding it analyzes with no undo**;
+balance and cost are shown before every run), **triage history**
 (`results show --history` / `--full-history`: past state, comment, user and
 timestamp, read from each engine's own predicate/action store — never from the
 audit trail, which records events rather than current state), **lines of code and scan statistics** (`scan info`: SAST LOC per language,
