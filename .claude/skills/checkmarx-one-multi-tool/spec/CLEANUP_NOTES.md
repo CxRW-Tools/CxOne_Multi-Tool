@@ -8,7 +8,7 @@ hand-maintained overlay kept in that repo (`api/overlay/`). As of 2026-10-05:
 `openapi: 3.0.3`, 518 paths / 640 operations. Every operation carries
 `x-source` (`live`, `stoplight`, `both`, `overlay`), `x-service`,
 `x-gateway-prefix` and `x-live-verified`.
-**Last live-sync check: 2026-10-05** — this line, `spec/LAST_SYNCED`, and the
+**Last live-sync check: 2026-12-11** — this line, `spec/LAST_SYNCED`, and the
 file's own `info.x-last-synced`/`info.x-sync-notes` must always agree. The tool
 writes the last two itself; `spec/LAST_SYNCED` and this line are updated by hand
 (see "Refreshing the spec" and "spec/LAST_SYNCED" below).
@@ -113,6 +113,31 @@ reads it and `welcome` / `version` / `--help` print "Reference spec last synced:
 the one below, update this file to today's date** — it's the only thing that
 makes the staleness warning meaningful; forgetting it means the tool keeps
 reporting an old sync as current.
+
+## Spec refresh - 2026-12-11
+
+Replaced `cxone_openapi.json` with the Docs Mirror output of 2026-12-11 (544 paths,
+669 operations). The run had **no baseline**, so the Docs Mirror's removed/breaking
+checks did not run; the comparison below is ours (old vs new spec, plus
+`spec/used-endpoints.txt`).
+
+- **Added (20):** application-to-project association and rules
+  (`/api/applications/{id}/projects`, `/rules`, `/api/projects/{id}/applications`),
+  AI triage v2 bulk (`/api/ai-triage/v2/triage/check`), remediation v2
+  (`/api/remediation/v2/remediate/check`, remediation jobs, pull requests), AI-agents
+  coordinator bulk processes and action visibility, access-management environments and
+  resources-for, `GET /api/projects-overview/engines`.
+- **Removed (6):** `/api/ai-sc/triage` health/risks (4) and `POST /api/byor/imports`.
+  None are used by code. `byor/imports` is still named in `references/cxone-api.md` and
+  `planned-features.md`; treat that route as unconfirmed until it reappears.
+- **Deprecated (9):** includes `POST /api/ai-triage/triage`, which `ai-assist triage`
+  still calls (replaced by `POST /api/ai-triage/v2/triage`, a multi-scan bulk job), and
+  `GET /api/repos-manager/project-conversion`. Both still work today.
+- **Fusion:** `POST /api/scans` now documents the `ai` config block (`fusionEnabled`,
+  `llmModel`) in its description, matching what `scan --fusion` sends. The SCM
+  `projectScan` route and its `fusionScanConfig` field are still not in the spec.
+- **Checks:** `validate_spec.py --strict` passes (0 code misses; the 3 doc misses are
+  `byor/imports` and the two feedback-app v2 POSTs already flagged as unverified).
 
 ## Spec refresh - 2026-11-02
 
