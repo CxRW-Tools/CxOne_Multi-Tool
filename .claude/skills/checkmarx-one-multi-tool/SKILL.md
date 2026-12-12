@@ -1,7 +1,7 @@
 ---
 name: checkmarx-one-multi-tool
 metadata:
-  version: 3.59.4
+  version: 3.59.5
 description: >-
   Manage Checkmarx One (CxOne) tenants end to end — built for Solution Engineers
   creating and maintaining realistic demo and POV environments. Use this skill
@@ -757,6 +757,15 @@ without a selector (`--match` / `--severity` / `--engine` / `--result-ids`, or a
 explicit `--all`) and cap at `--limit 10`, because the live API happily accepts
 "every finding in the scan" and bills for it. When relaying a dry-run, state the
 finding COUNT as the cost, not just the names.
+
+**Git Bash on Windows rewrites result IDs that start with `/`.** Result IDs are base64,
+so about 1 in 64 begins with `/`, and MSYS turns such an argument into a file path
+(`C:/Program Files/Git/...`). The tool then finds no match and **silently drops that
+finding** from `--result-ids`: a run of 101 selected 100, and a single-ID run said
+"No matching findings". Set `MSYS_NO_PATHCONV=1` when passing `--result-ids` from Git
+Bash (PowerShell is not affected), and after any run compare the submitted count with
+the number you intended; the log's "up to N credit(s)" line shows what was selected.
+Findings left in To Verify afterwards are the sign this happened.
 
 **One request holds at most 200 result IDs.** The v2 triage endpoint rejects a larger
 selection with `HTTP 400` and `{"detail": "selection exceeds maximum of 200 result
