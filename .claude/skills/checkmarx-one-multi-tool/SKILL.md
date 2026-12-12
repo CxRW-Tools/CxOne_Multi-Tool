@@ -1,7 +1,7 @@
 ---
 name: checkmarx-one-multi-tool
 metadata:
-  version: 3.59.1
+  version: 3.59.2
 description: >-
   Manage Checkmarx One (CxOne) tenants end to end — built for Solution Engineers
   creating and maintaining realistic demo and POV environments. Use this skill
@@ -604,6 +604,7 @@ make it obvious, **ask before doing anything**.
 | Who judges | **nobody** — weighted dice | **you**, this assistant, reading the real code | **Checkmarx's AI agent** |
 | Truthfulness | fabricated for demo purposes | a genuine review | a genuine analysis |
 | Cost | free | free | **spends AI credits** |
+| Writes tenant state | yes — fabricated states | only on `apply` (after a dry-run and your yes) | **yes, automatically** — every analyzed finding is moved to the AI's verdict (e.g. Proposed Not Exploitable or Confirmed); **there is no undo** |
 | Engines | SAST, IaC, SCA, Secrets, Containers | SAST, IaC, Secrets (code-visible); SCA on metadata | SAST + SCA only |
 | Volume | whole projects, %-scaled | ~20 findings per pass (real reading is slow) | capped, per-finding billing |
 | Typical ask | "make the results look lived-in" | "actually review these and triage them properly" | "run AI triage on this", "what does Triage Assist say?" |
@@ -612,7 +613,7 @@ Say which one you're about to run, in those terms, every time. "I'll apply
 simulated triage to ~30% of findings", "I'll review these 4 myself and triage
 them for real", and "I'll run Checkmarx's AI Triage Assist (~4 credits)" must
 never be confusable — one fabricates demo data, one is your own analysis, one
-spends money.
+spends money **and rewrites triage states**.
 
 **Never say a bare "triage"** in conversation. `triage` still works as a
 deprecated alias for `triage-simulate` (so old scripts don't break) and warns
@@ -733,6 +734,23 @@ ai-assist triage-status        --project "Acme" --match "SQL Injection"
 ai-assist remediate            --project "Acme" --severity Critical --limit 2
 ai-assist remediation-details  --project "Acme" --severity Critical --json
 ```
+
+**`ai-assist triage` changes triage state, and cannot be undone.** The AI's verdict is
+written to every finding it analyzes: a finding in To Verify moves to the AI's state
+(observed live: Proposed Not Exploitable). There is no undo button; the only revert is
+setting each result back by hand. So,
+beyond the credit cost, every dry-run you relay MUST also say:
+
+- *"This will change the triage state of N findings"*, listing them with their
+  **current** states, and that reverting is manual only.
+- When the user is working from an external export (a CSV or report), warn that the
+  tenant will no longer match it afterwards. Match export rows to tenant results by
+  the data-flow **sink** (file + line), not the first node `results show` prints.
+- Before any run, **offer to save the current states** (`results show ... --json`,
+  written to the user's own directory, never the skill folder) so a manual revert is
+  possible. Do this by default for runs of more than a handful of findings.
+
+The yes you ask for covers the state change as well as the cost.
 
 **Selection is capped on purpose.** `ai-assist triage` and `remediate` refuse to run
 without a selector (`--match` / `--severity` / `--engine` / `--result-ids`, or an
