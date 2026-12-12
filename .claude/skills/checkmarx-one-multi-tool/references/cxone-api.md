@@ -820,11 +820,17 @@ live-verified on 2026-07-31**; the bundled spec previously carried three
 
 | Method | Path | Notes |
 |---|---|---|
-| POST | `ai-triage/triage` | initiate; 202 + `triageID` |
+| POST | `ai-triage/v2/triage` | **used since v3.59.0**; `{projectID, selection:[{scanID, scannerType, resultIDs}]}`; 202 + `triageJobId`, `expectedGroups`, per-selection `published`/`adopted`. Duplicate: `published:false`, `triageJobId:null`. `force` is ignored |
+| POST | `ai-triage/v2/triage/check` | free pre-check, one result; `ALLOW`/`DENY`/`UNAVAILABLE`. 403 when the `AI_TR_ACCESS_CONTROL_ENABLED` flag is off |
+| POST | `ai-triage/triage/{project_id}/status` | bulk lifecycle by group id (hash form); unknown ids appear in no bucket |
+| POST | `ai-triage/triage` | v1, **deprecated**; still used for `--force` and as a 404/405 fallback; 202 + `triageID` |
 | GET | `ai-triage/v2/triage/{project_id}/{group_id}` | **live-only** (not in Stoplight); richer trace |
 | GET | `ai-triage/triage/{project_id}/{group_id}` | documented V1 shape |
 | POST | `ai-triage/triage/{project_id}/{group_id}/discard` | **live-only**; 204 |
-| POST | `remediation/remediate` | initiate; 202 + `remediationJobId` |
+| POST | `remediation/v2/remediate` | **used since v3.59.0**; same `selection` body as triage v2; 202 + `remediationJobId` (string) |
+| POST | `remediation/v2/remediate/check` | free pre-check; 403 "AI action preflight is not enabled" when gated |
+| GET | `remediation/remediation-jobs/{job_id}` | `RUNNING`/`COMPLETED`/`FAILED`, `percentage`, `progress.success/failed/cancelled` |
+| POST | `remediation/remediate` | v1 fallback (404/405 on v2); 202 + `remediationJobId` |
 | GET | `remediation/remediation-details/{scan_id}/{result_id}` | one result |
 | GET | `remediation/remediation-details/{scan_id}?result_ids=…` | **live-only**; bulk |
 

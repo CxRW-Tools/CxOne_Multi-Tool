@@ -16,6 +16,7 @@ GET /api/logs/{}/{}
 GET /api/micro-engines/read/predicates/{}
 GET /api/projects
 GET /api/projects/{}
+GET /api/remediation/remediation-jobs/{}
 GET /api/reports/{}
 GET /api/repos-manager/project-conversion
 GET /api/repos-manager/protected-branches
@@ -34,6 +35,9 @@ GET /api/scans/{}
 GET /api/scans/{}/workflow
 PATCH /api/scans/{}
 POST /api/ai-triage/triage
+POST /api/ai-triage/triage/{}/status
+POST /api/ai-triage/v2/triage
+POST /api/ai-triage/v2/triage/check
 POST /api/applications
 POST /api/containers/triage/triage/triage-history/{}/{}
 POST /api/containers/triage/triage/vulnerability-update
@@ -41,6 +45,8 @@ POST /api/kics-results-predicates
 POST /api/micro-engines/write/predicates
 POST /api/projects
 POST /api/remediation/remediate
+POST /api/remediation/v2/remediate
+POST /api/remediation/v2/remediate/check
 POST /api/reports
 POST /api/repos-manager/project-conversion
 POST /api/repos-manager/scm-projects
