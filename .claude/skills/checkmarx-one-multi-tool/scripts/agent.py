@@ -335,8 +335,22 @@ def _execute(event: Event, cfg: CxConfig, api: ApiClient,
         names = ",".join(event.detail.get("projects", []))
         if not names:
             return False
-        return bool(run_scan(cfg, project_names=names, api=event_api,
-                             acting_as=acting))
+        try:
+            return bool(run_scan(cfg, project_names=names, api=event_api,
+                                 acting_as=acting))
+        except SystemExit as exc:
+            # run_scan is also the one-shot CLI: when nothing in a run succeeded
+            # it ends with SystemExit(1) so the shell sees a failure. Here that
+            # would unwind through the daemon loop's own SystemExit handler and
+            # stop the whole agent (exit 0, then the container restart policy
+            # relaunches it), so a single event in which every project failed
+            # restarted the agent. A failed event is just a no-op; keep running.
+            # Exit 0/None is the daemon's own SIGTERM handler: let it through.
+            if exc.code in (0, None):
+                raise
+            logger.warning("  scan run ended with exit code %s (no project "
+                           "scanned); the agent keeps running.", exc.code)
+            return False
     elif event.type == "triage":
         # The plan sets a per-engine fraction of untriaged to clear (SAST high ..
         # Containers low). Map each engine's fraction onto the triage engine's
